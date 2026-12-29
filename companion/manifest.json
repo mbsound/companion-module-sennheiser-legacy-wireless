@@ -1,0 +1,36 @@
+{
+	"$schema": "../node_modules/@companion-module/base/assets/manifest.schema.json",
+	"type": "connection",
+	"id": "sennheiser-legacy-wireless",
+	"name": "sennheiser-legacy-wireless",
+	"shortname": "legacy wireless",
+	"description": "Monitor and control EM 3731/3732, Digital 9000 EM 9046, and NET 1 with the receivers on its ports",
+	"version": "0.0.0",
+	"license": "MIT",
+	"repository": "git+https://github.com/bitfocus/companion-module-sennheiser-legacy-wireless.git",
+	"bugs": "https://github.com/bitfocus/companion-module-sennheiser-legacy-wireless/issues",
+	"maintainers": [{ "name": "mbsound", "github": "mbsound" }],
+	"runtime": {
+		"type": "node22",
+		"api": "nodejs-ipc",
+		"apiVersion": "0.0.0",
+		"entrypoint": "../src/main.js"
+	},
+	"legacyIds": [],
+	"manufacturer": "Sennheiser",
+	"products": ["EM 3731", "EM 3732", "EM 3732 COM", "Digital 9000 EM 9046", "NET 1"],
+	"keywords": [
+		"RF",
+		"Wireless",
+		"Microphone",
+		"Receiver",
+		"EM 3532",
+		"EM 300 G2",
+		"EM 500 G2",
+		"EM 550 G2",
+		"SR 300 IEM G2"
+	],
+	"bonjourQueries": {
+		"bonjour_host": [{ "type": "sennheiser", "protocol": "udp" }]
+	}
+}
