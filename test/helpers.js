@@ -46,7 +46,8 @@ export function host(label = 'mics') {
 		setPresetDefinitions: (s, p) => Object.assign(h, { structure: s, presets: p }),
 		setVariableDefinitions: (v) => {
 			h.definitions = v
-			h.values = {}
+			// as Companion does: a variable that is still defined keeps its value
+			h.values = Object.fromEntries(Object.entries(h.values).filter(([k]) => v[k]))
 		},
 		setVariableValues: (v) => {
 			for (const k of Object.keys(v)) if (!h.definitions[k]) throw new Error(`variable ${k} has no definition`)

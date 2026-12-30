@@ -2,6 +2,13 @@ import { isToggle } from './catalog.js'
 
 const TOGGLE = 'Toggle'
 
+/** Where a frequency that is in none of the receiver's banks ends up. */
+const STORES = {
+	em373x:
+		'A frequency that is in none of the banks is stored in the user bank, on its current channel or else on U.01.',
+	net1: 'A frequency that is in none of the banks is stored: in the user bank of an ew G2, or over the current channel of an EM 3532.',
+}
+
 export const channelOption = ({ family, channels }) => ({
 	id: 'channel',
 	type: 'dropdown',
@@ -56,29 +63,36 @@ export function buildActions(module, catalog) {
 	for (const s of settings) {
 		if (!s.write) continue
 		const perChannel = s.scope === 'channel'
+		const field = valueOption(s, { toggle: true })
+		// what is read back may be something that cannot be set: a state, or no frequency at all
+		const settable = (v) =>
+			field.type === 'dropdown'
+				? field.choices.some((c) => c.id === v)
+				: field.type !== 'number' || (v >= field.min && v <= field.max)
 		actions[s.actionId] = {
 			name: `Set ${s.name}`,
-			options: [...(perChannel ? [channel] : []), valueOption(s, { toggle: true })],
+			description: s.id === 'frequency' ? STORES[family.id] : undefined,
+			options: [...(perChannel ? [channel] : []), field],
 			callback: async ({ options }) => {
 				const ch = perChannel ? Number(options.channel) : 0
 				await module.session.change(async (unit) => {
 					// the table is rebuilt for each connection: its choices are the receiver's own
 					const live = module.liveSetting(s.id)
 					let { value } = options
-					if (value === TOGGLE) value = current(live, unit.status, ch) === 'On' ? 'Off' : 'On'
+					if (value === TOGGLE) value = current(live, unit.intended ?? unit.status, ch) === 'On' ? 'Off' : 'On'
 					await live.write(unit, value, ch)
 				})
 			},
 			learn: ({ options }) => {
 				const value = current(s, module.status, Number(options.channel ?? 1))
-				return value === undefined || value === '' ? undefined : { value }
+				return value === undefined || value === '' || !settable(value) ? undefined : { value }
 			},
 		}
 	}
 
 	actions.frequency_step = {
 		name: 'Step Frequency',
-		description: 'Tunes up or down from where the receiver is now',
+		description: ['Tunes up or down from where the receiver is now.', STORES[family.id]].filter(Boolean).join(' '),
 		options: [
 			channel,
 			{
@@ -99,8 +113,10 @@ export function buildActions(module, catalog) {
 				const live = module.liveSetting('frequency')
 				const mhz = live.read(unit.status, ch - 1)
 				if (!mhz) throw new Error(`${family.word} ${ch} has no frequency to step from`)
-				const by = (Number(options.step) / 1000) * (options.direction === 'down' ? -1 : 1)
-				await live.write(unit, Math.round((mhz + by) * 1000) / 1000, ch)
+				// a step between two of the receiver's own goes to the next one
+				const grid = unit.status.channels[ch - 1]?.stepKhz || 25
+				const by = Math.ceil(Number(options.step) / grid) * grid * (options.direction === 'down' ? -1 : 1)
+				await live.write(unit, Math.round(mhz * 1000 + by) / 1000, ch)
 			})
 		},
 	}

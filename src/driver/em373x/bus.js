@@ -23,8 +23,10 @@ export class Em373xBus extends EventEmitter {
 		unicastPort = UNICAST_PORT,
 		multicast = MULTICAST,
 		createSocket = dgram.createSocket,
+		joinEveryMs = 5000,
 	} = {}) {
 		super()
+		this.joinEveryMs = joinEveryMs
 		this.createSocket = createSocket
 		this.setMaxListeners(0)
 		this.devicePort = devicePort
@@ -105,9 +107,18 @@ export class Em373xBus extends EventEmitter {
 					}
 					if (!joined)
 						this.warnings.push(
-							`could not join ${this.multicast} on any network interface; receivers that only multicast will not be heard`,
+							(this.unjoined = `could not join ${this.multicast} on any network interface; receivers that only multicast will not be heard`),
 						)
 				}
+				if (main && this.multicast)
+					this.stopJoining = keepJoined((addr) => {
+						try {
+							s.addMembership(this.multicast, addr)
+							this.warnings = this.warnings.filter((w) => w !== this.unjoined)
+						} catch {
+							/* an interface without multicast is skipped */
+						}
+					}, this.joinEveryMs)
 				if (s.sharedWithOther)
 					this.warnings.push(
 						`UDP port ${port} is also in use by another program on this computer, which may take some of the receiver's answers`,
@@ -152,6 +163,7 @@ export class Em373xBus extends EventEmitter {
 	}
 
 	stop() {
+		this.stopJoining?.()
 		for (const s of this.sockets) {
 			try {
 				s.close()
@@ -163,6 +175,18 @@ export class Em373xBus extends EventEmitter {
 		this.main = null
 		this.starting = null
 	}
+}
+
+/** Whichever of this computer's networks come up later, or come back, are joined as well. */
+export function keepJoined(join, everyMs = 5000) {
+	let known = new Set(localAddresses())
+	const timer = setInterval(() => {
+		const now = localAddresses()
+		for (const a of now) if (!known.has(a)) join(a)
+		known = new Set(now)
+	}, everyMs)
+	timer.unref?.()
+	return () => clearInterval(timer)
 }
 
 export function localAddresses() {

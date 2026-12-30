@@ -30,15 +30,19 @@ const ICONS = [
 ]
 export const STATUS_DEFAULTS = { labels: ['name', 'frequency', 'preset'], icons: ICONS.map((i) => i.id), size: 10 }
 
+/** Antenna levels that are readings: an EM 373x value above 300 µV is not one. */
+const readings = (values, familyId) =>
+	(values ?? []).filter((v) => Number.isFinite(v) && !(familyId === 'em373x' && v > 300))
+
 /** The stronger antenna, in the unit the receiver reports. */
 function rfText(c, familyId) {
 	const best = (values) => {
-		const known = values?.filter((v) => Number.isFinite(v)) ?? []
+		const known = readings(values, familyId)
 		return known.length ? Math.max(...known) : null
 	}
 	const [v, unit] =
 		familyId === 'em9046' ? [best(c.rf), 'dBm'] : c.rfUv ? [best(c.rfUv), 'µV'] : [best(c.rfPercent), '%']
-	return v == null || (familyId === 'em373x' && v > 300) ? '' : `${Math.round(v)} ${unit}`
+	return v == null ? '' : `${Math.round(v)} ${unit}`
 }
 
 const chosen = (v) => (Array.isArray(v) ? v : v ? [v] : [])
@@ -156,7 +160,7 @@ export function buildFeedbacks(module, catalog) {
 			'RF Below a Level',
 			{ bgcolor: AMBER, color: BLACK },
 			(c, o) => {
-				const levels = (uv ? c.rfUv : c.rf)?.filter((v) => Number.isFinite(v)) ?? []
+				const levels = readings(uv ? c.rfUv : c.rf, family.id)
 				return levels.length > 0 && Math.max(...levels) < Number(o.level)
 			},
 			[

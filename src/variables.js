@@ -56,12 +56,15 @@ const READINGS = {
 	],
 }
 
-/** Every variable: { id, name, meter, read(status, live) }. */
+/** What a receiver is set to or fitted with, as opposed to what it is receiving. */
+const LASTING = ['preset', 'receiver_fitted']
+
+/** Every variable: { id, name, meter, reading (blank while off line), read(status) }. */
 export function buildVariables(catalog) {
 	const { family, channels, settings } = catalog
 	const out = new Map()
-	const add = (id, name, read, meter = false) => {
-		if (!out.has(id)) out.set(id, { id, name, meter, reads: [] })
+	const add = (id, name, read, meter = false, reading = false) => {
+		if (!out.has(id)) out.set(id, { id, name, meter, reading, reads: [] })
 		out.get(id).reads.push(read)
 	}
 	for (const s of settings) {
@@ -80,7 +83,13 @@ export function buildVariables(catalog) {
 		if (family.id === 'net1' && !settings.some((s) => s.id === 'frequency' && s.known(ch))) continue
 		for (const [id, name, read, meter, has] of READINGS[family.id]) {
 			if (has && !has(ch.type)) continue
-			add(`${ch.id}_${id}`, `${ch.label}: ${name}`, (st) => read(st.channels?.[ch.n - 1] ?? {}), Boolean(meter))
+			add(
+				`${ch.id}_${id}`,
+				`${ch.label}: ${name}`,
+				(st) => read(st.channels?.[ch.n - 1] ?? {}),
+				Boolean(meter),
+				!LASTING.includes(id),
+			)
 		}
 	}
 	return [...out.values()].map(({ reads, ...v }) => ({

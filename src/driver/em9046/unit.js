@@ -11,6 +11,8 @@ import { logOnce, hex } from '../common/log.js'
 import { EventEmitter } from 'node:events'
 import os from 'node:os'
 import { connect, NSNull, NSNumber } from './gsdo.js'
+import { outOfRange } from '../em373x/packets.js'
+import { access } from '../common/access.js'
 
 export const PORT = 9046
 export const CHANNELS = 8
@@ -149,12 +151,21 @@ export class Em9046Unit extends EventEmitter {
 		this.lists = {}
 		this.levels = null
 		this.closed = false
-		this.haveRemote = false
+		this.shape = 0 // counts changes to what is fitted and what can be chosen
 		this.timers = []
 		this.levelMode = 'poll'
 		this.unknown = new Set() // key paths this receiver does not have
 		this.busy = {}
 		this.failures = {}
+	}
+
+	/** Whether this module has asked for the remote access held here, and so gives it back. */
+	get haveRemote() {
+		return access.asked('em9046', this.host)
+	}
+
+	set haveRemote(on) {
+		access.note('em9046', this.host, on)
 	}
 
 	get channelCount() {
@@ -275,7 +286,7 @@ export class Em9046Unit extends EventEmitter {
 	}
 
 	pollPaths() {
-		const paths = [...DEVICE_KEYS, ...TYPE_KEYS]
+		const paths = [...DEVICE_KEYS]
 		for (const n of this.fittedChannels()) {
 			for (const k of CHANNEL_KEYS) if (k !== 'type') paths.push(ch(n, k))
 			paths.push(ch(n, 'presets.presetlist.items'))
@@ -295,7 +306,24 @@ export class Em9046Unit extends EventEmitter {
 		}
 	}
 
+	/** What was known of modules that have been fitted, swapped or removed is read afresh. */
+	async readTypes() {
+		const types = await this.readMany(TYPE_KEYS)
+		const moved = Object.keys(types).filter((k) => str(types[k]) !== str(this.values[k]))
+		if (!moved.length) return
+		const prefixes = moved.map((k) => k.slice(0, -'type'.length))
+		const stale = (k) => prefixes.some((p) => k.startsWith(p))
+		for (const known of [this.values, this.lists]) for (const k of Object.keys(known)) if (stale(k)) delete known[k]
+		for (const k of [...this.unknown]) if (stale(k)) this.unknown.delete(k)
+		Object.assign(this.values, types)
+		const lists = await this.readMany(this.listPaths().filter(stale))
+		for (const [k, v] of Object.entries(lists)) this.lists[k] = list(v)
+		await this.readPresetFrequencies()
+		this.shape += 1
+	}
+
 	async poll() {
+		await this.readTypes()
 		const got = await this.readMany(this.pollPaths())
 		Object.assign(this.values, got)
 		// a channel whose preset list has changed (another bank) gets its frequencies read again
@@ -309,7 +337,10 @@ export class Em9046Unit extends EventEmitter {
 				changed.push(n)
 			}
 		}
-		if (changed.length) await this.readPresetFrequencies(changed)
+		if (changed.length) {
+			await this.readPresetFrequencies(changed)
+			this.shape += 1
+		}
 		this.emit('status', this.status)
 	}
 
@@ -412,7 +443,7 @@ export class Em9046Unit extends EventEmitter {
 			index: n - 1,
 			fitted,
 			type: str(v('type')),
-			name: str(v('handheld.name')),
+			name: str(v('handheld.name')).trim(),
 			frequencyMhz: (int(v('presets.frequency')) ?? 0) / 1000,
 			preset: str(v('presets.presetlist.selectedItem')),
 			state: str(v('state.selectedItem')),
@@ -494,19 +525,22 @@ export class Em9046Unit extends EventEmitter {
 	 */
 	async ensureRemote() {
 		const before = str(await this.client.valueForKeyPath('mainframe.remoteip'))
+		if (this.closed) throw gone('the receiver is offline; the change was not sent')
 		this.values['mainframe.remoteip'] = before
 		if (before && !this.isUs(before)) {
 			this.haveRemote = false
 			throw new Em9046Error(`another computer (${before}) has remote access to this receiver`)
 		}
-		if (before && this.haveRemote) return
+		if (before) return
+		this.haveRemote = true
 		await this.client.setValueForKeyPath(NSNull, 'mainframe.remoteip')
 		const after = str(await this.client.valueForKeyPath('mainframe.remoteip'))
 		this.values['mainframe.remoteip'] = after
-		if (after && !this.isUs(after))
+		if (after && !this.isUs(after)) {
+			this.haveRemote = false
 			throw new Em9046Error(`another computer (${after}) has remote access to this receiver`)
+		}
 		if (!after) throw new Em9046Error('the receiver did not confirm remote access')
-		this.haveRemote = true
 	}
 
 	async set(path, value) {
@@ -520,7 +554,8 @@ export class Em9046Unit extends EventEmitter {
 			for (let attempt = 0; attempt < 5 && !this.closed; attempt++) {
 				const actual = plain(await client.valueForKeyPath(path))
 				this.values[path] = actual
-				if (actual === expected) {
+				// a receiver may pad text with spaces
+				if (typeof actual === 'string' ? actual.trim() === String(expected).trim() : actual === expected) {
 					confirmed = true
 					break
 				}
@@ -542,13 +577,18 @@ export class Em9046Unit extends EventEmitter {
 		return this.set(ch(n, key), value)
 	}
 
-	setFrequency(n, mhz) {
+	async setFrequency(n, mhz) {
 		const d = this.status.device
-		let khz = Math.round((mhz * 1000) / STEP_KHZ) * STEP_KHZ
-		if (d.minMhz && d.maxMhz) khz = Math.min(d.maxMhz * 1000, Math.max(d.minMhz * 1000, khz))
-		// a frequency that is one of the channel's presets selects that preset first
+		const khz = Math.round((mhz * 1000) / STEP_KHZ) * STEP_KHZ
+		if (d.minMhz && d.maxMhz && !(khz >= d.minMhz * 1000 && khz <= d.maxMhz * 1000))
+			throw new Em9046Error(outOfRange(mhz, d.minMhz * 1000, d.maxMhz * 1000))
+		// a frequency that is one of the channel's presets selects that preset first; one may have been stored again since
+		if (this.closed || !this.client) throw gone('the receiver is offline; the change was not sent')
+		await this.readPresetFrequencies([n]).catch((err) => {
+			throw gone(`the receiver at ${this.host} did not answer (${err.message})`)
+		})
 		const preset = (this.presetFrequencies?.[n] ?? []).indexOf(khz)
-		if (preset >= 0) return this.setPreset(n, preset)
+		if (preset >= 0) return this.setPreset(n, preset, khz)
 		return this.setChannel(n, 'presets.frequency', new NSNumber('i', khz))
 	}
 
@@ -561,11 +601,11 @@ export class Em9046Unit extends EventEmitter {
 	}
 
 	/** Choose a preset: its index, then its frequency (the receiver needs both). */
-	async setPreset(n, index) {
+	async setPreset(n, index, wanted = null) {
 		await this.setIndex(n, 'presets.presetlist', index)
 		// the frequency is read at the moment of use: the bank may have changed since
 		await this.readPresetFrequencies([n])
-		const khz = this.presetFrequencies?.[n]?.[index]
+		const khz = wanted ?? this.presetFrequencies?.[n]?.[index]
 		if (khz) return this.setChannel(n, 'presets.frequency', new NSNumber('i', khz))
 		return this.status
 	}
@@ -674,7 +714,7 @@ export class Em9046Unit extends EventEmitter {
 		await done
 	}
 
-	async close() {
+	async close({ lost = false } = {}) {
 		if (this.closed) return
 		this.closed = true
 		for (const t of this.timers) clearInterval(t)
@@ -690,12 +730,14 @@ export class Em9046Unit extends EventEmitter {
 			await c.valueForKeyPath('mainframe.remoteip')
 		}
 		if (c && this.haveRemote) await Promise.race([release().catch(() => {}), sleep(1000)])
+		// after a dropout the receiver may not have heard that: the note stays for the next session
+		if (!lost) this.haveRemote = false
 		c?.close()
 	}
 
 	lose(err) {
 		if (this.closed) return
-		this.close()
+		this.close({ lost: true })
 		this.emit('lost', err)
 	}
 }

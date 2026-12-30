@@ -1,5 +1,6 @@
 // The settings an EM 3731 / EM 3732 receiver offers, one table per unit.
 
+import { outOfRange } from './packets.js'
 import { table, enumOf, pick, num, bad } from '../common/settings.js'
 import {
 	encodeName,
@@ -193,7 +194,8 @@ export function buildSettings(unit) {
 				const r = u.channelStatus(u.rx[rx(ch)], rx(ch))
 				const lower = (r.lowerMhz ?? lo) * 1000
 				const upper = (r.upperMhz ?? hi) * 1000
-				const khz = Math.min(upper, Math.max(lower, Math.round((mhz * 1000) / 25) * 25))
+				const khz = Math.round((mhz * 1000) / 25) * 25
+				if (!(khz >= lower && khz <= upper)) throw bad(outOfRange(mhz, lower, upper))
 				return u.setUserChannel(rx(ch), n, khz)
 			},
 		)

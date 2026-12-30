@@ -24,9 +24,9 @@ Every setting the receiver accepts has an action with a drop-down, plus:
 - **Toggle**, a choice in every Off/On action
 - **Store User Bank Frequency** and **Identify** (EM 3731/3732)
 
-A frequency that is in one of the receiver's banks selects that bank and channel. The option lists of an EM 9046 come from the receiver, so most of its actions appear after the first connection.
+A frequency that is in one of the receiver's banks selects that bank and channel. Any other is stored in the receiver, **replacing what was there**: on user bank channel U.01, or the current one if the user bank is selected, or on an EM 3532 over the current channel. Step Frequency does the same. A frequency outside the receiver's range is refused. The option lists of an EM 9046 come from the receiver, so most of its actions appear after the first connection.
 
-Transmitter settings (EM 9046 "sync" settings, NET 1 "Transmitter" and "EK" settings) are held by the receiver or the NET 1 and reach the transmitter at its next sync.
+Transmitter settings (EM 9046 "sync" settings, NET 1 "Transmitter" and "EK" settings) are held by the receiver or the NET 1 and reach the transmitter at its next sync. Until then the variables and feedbacks show what the transmitter itself reports, where it does.
 
 ### Channel Status Display
 

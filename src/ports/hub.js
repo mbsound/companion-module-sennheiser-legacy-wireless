@@ -18,6 +18,13 @@ export const HUB_PORT = 38137
 const HELLO = 'companion-sennheiser-legacy/1'
 const HELLO_MS = 1500
 const MAX_FRAME = 256 * 1024
+/** A hub that leaves requests unanswered this long is given up, and one asked this often. */
+const ANSWER_MS = 3000
+const PING_MS = 1000
+/** What may wait for a connection that has stopped reading, before datagrams to it are dropped. */
+const MAX_WAITING = 1024 * 1024
+/** How often a connection that could not share the ports tries again. */
+const REJOIN_MS = 10_000
 
 // --- frames: u32 length, u16 header length, JSON header, payload ------------
 
@@ -118,8 +125,10 @@ class Hub {
 				resolve()
 			})
 		})
-		// everyone left while it was binding
-		if (!p.clients.size) this.shut(port, p)
+		// everyone left, or the hub stopped, while it was binding
+		const stopped = this.ports.get(port) !== p
+		if (stopped || !p.clients.size) this.shut(port, p)
+		if (stopped) throw Object.assign(new Error('the shared port is changing hands'), { code: 'EAGAIN' })
 	}
 
 	shut(port, p) {
@@ -157,7 +166,10 @@ class Hub {
 	}
 
 	stop() {
-		for (const [port, p] of [...this.ports]) this.shut(port, p)
+		for (const [port, p] of [...this.ports]) {
+			p.clients.clear()
+			this.shut(port, p)
+		}
 		this.slots.clear()
 	}
 }
@@ -170,7 +182,9 @@ class RemoteClient {
 		const tell = (header, payload) => {
 			if (!socket.destroyed) socket.write(encodeFrame(header, payload))
 		}
-		this.receive = (port, msg, rinfo) => tell({ t: 'msg', port, from: rinfo.address, fromPort: rinfo.port }, msg)
+		this.receive = (port, msg, rinfo) => {
+			if (socket.writableLength < MAX_WAITING) tell({ t: 'msg', port, from: rinfo.address, fromPort: rinfo.port }, msg)
+		}
 		const handle = ({ header: h, payload }) => {
 			if (!greeted) {
 				if (h.t !== 'hello' || h.hello !== HELLO) throw new Error('not one of ours')
@@ -211,8 +225,9 @@ class RemoteClient {
  * dgram socket the drivers use. Emits 'role' ('hub' | 'client' | 'alone').
  */
 export class SharedPorts extends EventEmitter {
-	constructor({ hubPort = HUB_PORT } = {}) {
+	constructor({ hubPort = HUB_PORT, rejoinMs = REJOIN_MS } = {}) {
 		super()
+		this.rejoinMs = rejoinMs
 		this.hubPort = hubPort
 		this.role = null
 		this.slot = null
@@ -220,7 +235,9 @@ export class SharedPorts extends EventEmitter {
 		this.server = null
 		this.link = null
 		this.sockets = new Set()
-		this.sends = new Map()
+		this.sends = new Map() // id -> { done, at }
+		this.opening = new Set() // rejects the opens a lost link leaves unanswered
+		this.silent = 0 // programs on the hub's port that accepted and said nothing
 		this.sendId = 0
 		this.stopped = false
 		this.starting = null
@@ -233,7 +250,8 @@ export class SharedPorts extends EventEmitter {
 
 	async join() {
 		// each round: be the hub, or reach the one that is
-		for (let i = 0; i < 5 && !this.stopped; i++) {
+		this.silent = 0
+		for (let i = 0; i < 5 && this.silent < 2 && !this.stopped; i++) {
 			if (await this.becomeHub()) return
 			if (await this.becomeClient()) return
 			await new Promise((r) => setTimeout(r, 50 + Math.random() * 200))
@@ -243,6 +261,23 @@ export class SharedPorts extends EventEmitter {
 		this.hub = new Hub()
 		this.slot = this.hub.addClient(this.local(), this.slot)
 		this.setRole('alone')
+		this.rejoinLater()
+	}
+
+	/** Alone, only one connection hears each datagram: share again as soon as that is possible. */
+	rejoinLater() {
+		this.rejoin = setTimeout(async () => {
+			if (this.stopped) return
+			this.starting = this.becomeHub().then((hub) => hub || this.becomeClient())
+			if (!(await this.starting) && !this.stopped && this.role === 'alone') this.rejoinLater()
+		}, this.rejoinMs)
+		this.rejoin.unref?.()
+	}
+
+	/** Leave the ports held alone, before they are opened again on a shared hub. */
+	leaveAlone() {
+		this.hub?.stop()
+		this.hub = null
 	}
 
 	/** This process as a client of its own hub. */
@@ -269,6 +304,7 @@ export class SharedPorts extends EventEmitter {
 					server.close()
 					return resolve(true)
 				}
+				this.leaveAlone()
 				this.hub = new Hub()
 				this.server = server
 				this.remotes = new Set()
@@ -284,12 +320,18 @@ export class SharedPorts extends EventEmitter {
 		})
 	}
 
-	becomeClient() {
+	async becomeClient() {
+		if (this.stopped) return false
 		return new Promise((resolve) => {
 			const socket = net.connect({ port: this.hubPort, host: '127.0.0.1' })
 			const splitter = new FrameSplitter()
 			let greeted = false
-			const timer = setTimeout(() => socket.destroy(), HELLO_MS)
+			const timer = setTimeout(() => {
+				this.silent += 1
+				socket.destroy()
+			}, HELLO_MS)
+			let ping
+			this.reaching = socket
 			socket.setNoDelay(true)
 			socket.on('error', () => {})
 			socket.on('connect', () => socket.write(encodeFrame({ t: 'hello', hello: HELLO, slot: this.slot })))
@@ -300,14 +342,23 @@ export class SharedPorts extends EventEmitter {
 							if (h.t !== 'hello' || h.hello !== HELLO || this.stopped) throw new Error('not a hub')
 							greeted = true
 							clearTimeout(timer)
+							this.reaching = null
+							this.leaveAlone()
 							this.link = socket
 							this.slot = h.slot
+							// a hub that hangs without closing is noticed by what it leaves unanswered
+							ping = setInterval(() => {
+								const [oldest] = this.sends.values()
+								if (oldest && performance.now() - oldest.at > ANSWER_MS) return socket.destroy()
+								this.request({ t: 'send', port: 0 }, Buffer.alloc(0), () => {})
+							}, PING_MS)
+							ping.unref()
 							this.setRole('client')
 							resolve(true)
 						} else if (h.t === 'msg') this.deliver(h.port, payload, { address: h.from, port: h.fromPort })
 						else if (h.t === 'opened' || h.t === 'failed') this.emit(`port:${h.port}`, h)
 						else if (h.t === 'sent') {
-							const done = this.sends.get(h.id)
+							const done = this.sends.get(h.id)?.done
 							this.sends.delete(h.id)
 							done?.(h.message ? Object.assign(new Error(h.message), { code: h.code }) : null)
 						}
@@ -318,12 +369,14 @@ export class SharedPorts extends EventEmitter {
 			})
 			socket.on('close', () => {
 				clearTimeout(timer)
+				clearInterval(ping)
 				if (!greeted) return resolve(false)
 				// the hub has gone: whoever is quickest takes over
 				this.link = null
-				for (const done of this.sends.values())
-					done(Object.assign(new Error('the shared port is changing hands'), { code: 'EAGAIN' }))
+				const changing = Object.assign(new Error('the shared port is changing hands'), { code: 'EAGAIN' })
+				const waiting = [...this.sends.values()].map((s) => s.done)
 				this.sends.clear()
+				for (const fail of [...waiting, ...this.opening]) fail(changing)
 				if (this.stopped) return
 				this.starting = this.join()
 			})
@@ -340,16 +393,25 @@ export class SharedPorts extends EventEmitter {
 		if (this.hub) result = await this.hub.open(this.local(), s.port)
 		else if (this.link) {
 			result = await new Promise((resolve, reject) => {
-				const on = (h) => {
+				const settled = () => {
 					clearTimeout(timer)
+					this.off(`port:${s.port}`, on)
+					this.opening.delete(lost)
+				}
+				const lost = (err) => {
+					settled()
+					reject(err)
+				}
+				const on = (h) => {
+					settled()
 					if (h.t === 'opened') resolve(h)
 					else reject(Object.assign(new Error(h.message), { code: h.code }))
 				}
 				const timer = setTimeout(() => {
-					this.off(`port:${s.port}`, on)
-					reject(Object.assign(new Error('the connection holding the port did not answer'), { code: 'ETIMEDOUT' }))
-				}, 3000)
-				this.once(`port:${s.port}`, on)
+					lost(Object.assign(new Error('the connection holding the port did not answer'), { code: 'ETIMEDOUT' }))
+				}, ANSWER_MS)
+				this.opening.add(lost)
+				this.on(`port:${s.port}`, on)
 				this.link.write(encodeFrame({ t: 'open', port: s.port }))
 			})
 		} else throw Object.assign(new Error('the shared port is changing hands'), { code: 'EAGAIN' })
@@ -364,11 +426,15 @@ export class SharedPorts extends EventEmitter {
 
 	sendFrom(port, buf, toPort, to, iface, done) {
 		if (this.hub) this.hub.send(port, buf, toPort, to, iface, done)
-		else if (this.link) {
-			const id = ++this.sendId
-			this.sends.set(id, done)
-			this.link.write(encodeFrame({ t: 'send', id, port, to, toPort, iface }, buf))
-		} else done(Object.assign(new Error('the shared port is changing hands'), { code: 'EAGAIN' }))
+		else if (this.link) this.request({ t: 'send', port, to, toPort, iface }, buf, done)
+		else done(Object.assign(new Error('the shared port is changing hands'), { code: 'EAGAIN' }))
+	}
+
+	/** Ask the hub for something it answers with 'sent'. */
+	request(header, buf, done) {
+		const id = ++this.sendId
+		this.sends.set(id, { done, at: performance.now() })
+		this.link.write(encodeFrame({ ...header, id }, buf))
 	}
 
 	drop(s) {
@@ -386,6 +452,8 @@ export class SharedPorts extends EventEmitter {
 
 	async stop() {
 		this.stopped = true
+		clearTimeout(this.rejoin)
+		this.reaching?.destroy()
 		await this.starting?.catch(() => {})
 		this.sockets.clear()
 		this.hub?.stop()
@@ -430,7 +498,7 @@ class PortSocket extends EventEmitter {
 	}
 
 	addMembership(group, iface) {
-		this.groups.push([group, iface])
+		if (!this.groups.some(([g, i]) => g === group && i === iface)) this.groups.push([group, iface])
 		this.ports.joinGroup(this.port, group, iface)
 	}
 

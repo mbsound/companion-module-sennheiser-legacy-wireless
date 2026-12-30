@@ -310,6 +310,10 @@ export function isBlocked(a1, bank, channel) {
 }
 
 /** An RF reading in µV as dBm (50 Ω: 0 dBµV = −107 dBm), floored at −120. */
+/** Why a frequency is refused: tuning to the nearest edge instead would be a frequency nobody asked for. */
+export const outOfRange = (mhz, lo, hi) =>
+	`${Number(mhz).toFixed(3)} MHz is outside the receiver's range, ${(lo / 1000).toFixed(3)}–${(hi / 1000).toFixed(3)} MHz`
+
 export const uvToDbm = (uv) => (uv > 0 ? Math.round((20 * Math.log10(uv) - 107) * 10) / 10 : -120)
 /** AF is deviation in percent of nominal, 0–150 (the top of the meter); as dB below 150 %. */
 export const afToDb = (raw) => (raw > 0 ? Math.round(20 * Math.log10(Math.min(raw, 150) / 150) * 10) / 10 : -60)

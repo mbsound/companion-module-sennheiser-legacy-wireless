@@ -113,11 +113,14 @@ const net1 = {
 	settings: net1Settings,
 	// each controller on a network needs an address of its own: from this computer's, and the slot this connection has
 	createBus(ports) {
-		const last = Number(localAddresses()[0]?.split('.')[3] ?? 0)
-		return new Net1Bus({
-			createSocket: ports.createSocket,
-			base: (11 + ((last + 40 + (ports.slot ?? 0)) % 89)) * 10000,
-		})
+		const address = () => {
+			const last = Number(localAddresses()[0]?.split('.')[3] ?? 0)
+			return (11 + ((last + 40 + (ports.slot ?? 0)) % 89)) * 10000
+		}
+		const bus = new Net1Bus({ createSocket: ports.createSocket, base: address() })
+		// the slot is known once the ports are shared, and may change with who shares them
+		ports.on('role', () => (bus.base = address()))
+		return bus
 	},
 	createUnit: ({ host, bus, store }) => new Net1Unit({ host, bus, store }),
 	outline: () => new Net1Unit({ host: '0.0.0.0', bus: {}, myIp: '0.0.0.0', store: new Store() }),

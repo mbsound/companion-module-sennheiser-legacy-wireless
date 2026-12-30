@@ -15,6 +15,7 @@ import { UpgradeScripts } from './upgrades.js'
 
 export { UpgradeScripts }
 
+const LISTEN_AGAIN_MS = 5000
 const WATCHED = ['model', 'simulate', 'bonjour_host', 'host', 'net1_host', 'interval']
 
 export default class SennheiserLegacyInstance extends InstanceBase {
@@ -38,9 +39,10 @@ export default class SennheiserLegacyInstance extends InstanceBase {
 
 	async configUpdated(config) {
 		const changed = WATCHED.some((k) => config[k] !== this.config[k])
+		// at once: a change still finishing may save, and must not bring the old configuration back
+		this.config = config
 		if (!changed) {
 			// a new label, which the presets carry
-			this.config = config
 			this.define(true)
 			return
 		}
@@ -94,8 +96,10 @@ export default class SennheiserLegacyInstance extends InstanceBase {
 						'warn',
 						'the UDP ports cannot be shared with other connections of this module: another program holds the local port they share them through',
 					)
+				if (this.live) this.showOk()
 			})
-			await this.ports.start()
+			// not waited for: whatever needs a port waits itself
+			this.ports.start().catch(() => {})
 			this.bus = family.createBus(this.ports)
 			if (family.id === 'net1') {
 				this.bus.on('image', ({ from, net1 }) => {
@@ -108,14 +112,7 @@ export default class SennheiserLegacyInstance extends InstanceBase {
 		if (!config.simulate && !host) {
 			// nothing chosen yet: listen, so the configuration can list what is there
 			this.askForNet1()
-			this.bus.acquire().then(
-				() => (this.listening = true),
-				(err) =>
-					this.updateStatus(
-						InstanceStatus.BadConfig,
-						`Enter the NET 1's IP address (cannot listen for one: ${err.message})`,
-					),
-			)
+			this.listen(this.bus)
 			return
 		}
 		const session = new Session({
@@ -136,7 +133,26 @@ export default class SennheiserLegacyInstance extends InstanceBase {
 		session.start()
 	}
 
+	/** Listen for NET 1 units, trying again while the port cannot be opened. */
+	async listen(bus) {
+		try {
+			await bus.acquire()
+			// the configuration may have moved on meanwhile
+			if (this.bus !== bus) return bus.release()
+			this.listening = true
+			this.askForNet1()
+		} catch (err) {
+			if (this.bus !== bus) return
+			this.updateStatus(
+				InstanceStatus.BadConfig,
+				`Enter the NET 1's IP address (cannot listen for one: ${err.message})`,
+			)
+			this.listenTimer = setTimeout(() => this.listen(bus), LISTEN_AGAIN_MS)
+		}
+	}
+
 	async end() {
+		clearTimeout(this.listenTimer)
 		clearTimeout(this.flushTimer)
 		this.flushTimer = null
 		const { session, ports, bus } = this
@@ -160,13 +176,22 @@ export default class SennheiserLegacyInstance extends InstanceBase {
 		)
 	}
 
+	showOk() {
+		const notes = [...(this.unit?.warnings ?? [])]
+		if (this.ports?.role === 'alone')
+			notes.push('the UDP ports cannot be shared with other connections of this module; only one of them may hear')
+		if (notes.length) this.updateStatus(InstanceStatus.UnknownWarning, notes.join('; '))
+		else this.updateStatus(InstanceStatus.Ok)
+	}
+
 	onState({ phase, message }) {
 		if (phase === 'ok') {
 			this.live = true
 			this.failure = null
-			const notes = this.unit?.warnings ?? []
-			if (notes.length) this.updateStatus(InstanceStatus.UnknownWarning, notes.join('; '))
-			else this.updateStatus(InstanceStatus.Ok)
+			this.showOk()
+			// nothing from before an outage is shown as current
+			if (this.unit) this.latest = this.unit.status
+			this.settle()
 		} else if (phase === 'connecting') {
 			// a retry keeps the reason of the last failure in view
 			if (!this.failure) this.updateStatus(InstanceStatus.Connecting)
@@ -184,13 +209,15 @@ export default class SennheiserLegacyInstance extends InstanceBase {
 
 	remembered() {
 		const r = this.config.remembered
-		return r?.model === this.model.id ? r.data : null
+		// another unit's ports say nothing about this one's
+		const same = r?.model === this.model.id && (r.host ?? hostOf(this.config)) === hostOf(this.config)
+		return same ? r.data : null
 	}
 
 	rememberUnit(unit) {
 		const data = this.model.family.remember(unit)
 		if (!data || this.config.simulate) return
-		const remembered = { model: this.model.id, data: JSON.parse(JSON.stringify(data)) }
+		const remembered = { model: this.model.id, host: hostOf(this.config), data: JSON.parse(JSON.stringify(data)) }
 		if (JSON.stringify(remembered) !== JSON.stringify(this.config.remembered)) this.save({ remembered })
 	}
 
@@ -217,9 +244,9 @@ export default class SennheiserLegacyInstance extends InstanceBase {
 	define(force = false) {
 		const { catalog } = this
 		const shape = JSON.stringify([catalog.channels, catalog.settings.map((s) => [s.id, s.name, s.value])])
+		this.variables = buildVariables(catalog)
 		if (shape === this.defined && !force) return
 		this.defined = shape
-		this.variables = buildVariables(catalog)
 		const definitions = { status: { name: 'Connection Status' }, model: { name: 'Model' } }
 		for (const v of this.variables) definitions[v.id] = { name: v.name }
 		this.setVariableDefinitions(definitions)
@@ -246,7 +273,7 @@ export default class SennheiserLegacyInstance extends InstanceBase {
 			if (c.afPeak) this.peaks.add(i)
 		})
 		if (this.flushTimer) return
-		const wait = Math.max(0, (this.flushedAt ?? 0) + this.interval - Date.now())
+		const wait = Math.max(0, (this.flushedAt ?? -Infinity) + this.interval - performance.now())
 		this.flushTimer = setTimeout(() => {
 			this.flushTimer = null
 			this.settle()
@@ -259,8 +286,9 @@ export default class SennheiserLegacyInstance extends InstanceBase {
 		const channels = this.latest.channels.map((c, i) => ({ ...c, afPeakHeld: this.peaks.has(i) }))
 		this.peaks.clear()
 		this.status = { ...this.latest, channels }
-		if (this.unit && this.model.family.id === 'net1') {
-			const types = JSON.stringify(this.types(this.unit))
+		// a receiver module or port was changed: what can be set, and to what, changes with it
+		if (this.unit) {
+			const types = JSON.stringify([this.types(this.unit), this.unit.shape, this.unit.scanRange?.(0)])
 			if (types !== this.typesSeen) {
 				this.typesSeen = types
 				this.describe(this.unit)
@@ -271,7 +299,7 @@ export default class SennheiserLegacyInstance extends InstanceBase {
 	}
 
 	flush() {
-		this.flushedAt = Date.now()
+		this.flushedAt = performance.now()
 		const changed = {}
 		let meters = false
 		let others = false
@@ -286,8 +314,8 @@ export default class SennheiserLegacyInstance extends InstanceBase {
 		put('model', this.unit?.identity?.().model ?? this.model.name, false)
 		for (const v of this.variables) {
 			// off line, readings are gone; settings keep what was last seen
-			if (!this.live && v.meter) put(v.id, '', true)
-			else if (this.status) put(v.id, v.read(this.status), v.meter)
+			if (!this.live && v.reading) put(v.id, '', v.meter)
+			else put(v.id, this.status ? v.read(this.status) : '', v.meter)
 		}
 		if (!meters && !others) return
 		this.setVariableValues(changed)
