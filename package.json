@@ -12,7 +12,7 @@
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/bitfocus/companion-module-sennheiser-legacy-wireless.git"
+		"url": "git+https://github.com/mbsound/companion-module-sennheiser-legacy-wireless.git"
 	},
 	"engines": {
 		"node": "^22.20 || ^24 || ^26",
