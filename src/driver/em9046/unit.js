@@ -578,10 +578,11 @@ export class Em9046Unit extends EventEmitter {
 	}
 
 	async setFrequency(n, mhz) {
-		const d = this.status.device
+		// whole kHz: MHz do not always multiply back exactly
+		const { lowerKhz, upperKhz } = this.scanRange()
 		const khz = Math.round((mhz * 1000) / STEP_KHZ) * STEP_KHZ
-		if (d.minMhz && d.maxMhz && !(khz >= d.minMhz * 1000 && khz <= d.maxMhz * 1000))
-			throw new Em9046Error(outOfRange(mhz, d.minMhz * 1000, d.maxMhz * 1000))
+		if (lowerKhz && upperKhz && !(khz >= lowerKhz && khz <= upperKhz))
+			throw new Em9046Error(outOfRange(mhz, lowerKhz, upperKhz))
 		// a frequency that is one of the channel's presets selects that preset first; one may have been stored again since
 		if (this.closed || !this.client) throw gone('the receiver is offline; the change was not sent')
 		await this.readPresetFrequencies([n]).catch((err) => {
@@ -714,7 +715,7 @@ export class Em9046Unit extends EventEmitter {
 		await done
 	}
 
-	async close({ lost = false } = {}) {
+	async close() {
 		if (this.closed) return
 		this.closed = true
 		for (const t of this.timers) clearInterval(t)
@@ -725,19 +726,19 @@ export class Em9046Unit extends EventEmitter {
 		const release = async () => {
 			// only what is still ours is given back
 			const holder = str(await c.valueForKeyPath('mainframe.remoteip'))
-			if (!holder || !this.isUs(holder)) return
+			if (!holder || !this.isUs(holder)) return true
 			await c.setValueForKeyPath('', 'mainframe.remoteip')
-			await c.valueForKeyPath('mainframe.remoteip')
+			return !this.isUs(str(await c.valueForKeyPath('mainframe.remoteip')))
 		}
-		if (c && this.haveRemote) await Promise.race([release().catch(() => {}), sleep(1000)])
-		// after a dropout the receiver may not have heard that: the note stays for the next session
-		if (!lost) this.haveRemote = false
+		// the note stays for the next session unless the receiver has heard that
+		if (c && this.haveRemote && (await Promise.race([release().catch(() => false), sleep(1000)])))
+			this.haveRemote = false
 		c?.close()
 	}
 
 	lose(err) {
 		if (this.closed) return
-		this.close({ lost: true })
+		this.close()
 		this.emit('lost', err)
 	}
 }

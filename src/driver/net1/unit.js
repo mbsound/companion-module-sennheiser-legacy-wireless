@@ -401,13 +401,16 @@ export class Net1Unit extends EventEmitter {
 		// give back remote access this module asked for, unless another computer holds it now
 		if (!lost && this.net1) {
 			// one still on its way is waited for, then given back
-			const other = this.net1?.remote && this.net1.holder && !this.isUs(this.net1.holder)
-			const done =
-				this.haveRemote && !other
-					? this.bus.run(this.host, 0, P.CMD.disableRemote, Buffer.alloc(0), { timeoutMs: 1000 }).catch(() => {})
-					: this.bus.idle()
-			await Promise.race([done, new Promise((r) => setTimeout(r, 4000))])
+			const other = this.net1.remote && this.net1.holder && !this.isUs(this.net1.holder)
+			const ours = this.haveRemote && !other
+			// the note goes first: another session here may ask again as soon as access is free
 			this.haveRemote = false
+			const done = ours
+				? this.bus
+						.run(this.host, 0, P.CMD.disableRemote, Buffer.alloc(0), { timeoutMs: 1000 })
+						.catch(() => (this.haveRemote = true))
+				: this.bus.idle()
+			await Promise.race([done, new Promise((r) => setTimeout(r, 4000))])
 		}
 		if (this.watching) this.bus.unwatch(this.host)
 		this.watching = false

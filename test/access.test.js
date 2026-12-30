@@ -8,6 +8,7 @@ import { Em373xUnit, MODELS } from '../src/driver/em373x/unit.js'
 import { FakeEm373x } from '../src/driver/fake/fake-em373x.js'
 import { Em9046Unit } from '../src/driver/em9046/unit.js'
 import { buildSettings } from '../src/driver/em9046/settings.js'
+import { buildSettings as em373xSettings } from '../src/driver/em373x/settings.js'
 import { FakeEm9046 } from '../src/driver/fake/fake-em9046.js'
 import { Net1Bus } from '../src/driver/net1/bus.js'
 import { Net1Unit } from '../src/driver/net1/unit.js'
@@ -36,12 +37,14 @@ async function em373x(t, timing = {}) {
 
 async function em9046(t) {
 	const fake = await new FakeEm9046().start()
-	const unit = new Em9046Unit({ host: LOCAL, port: fake.port, timing: { pollMs: 150, levelsMs: 100, timeoutMs: 2000 } })
+	const make = (port = fake.port) =>
+		new Em9046Unit({ host: LOCAL, port, timing: { pollMs: 150, levelsMs: 100, timeoutMs: 2000 } })
+	const unit = make()
 	t.after(async () => {
 		await unit.close()
 		await fake.stop()
 	})
-	return { fake, unit }
+	return { fake, unit, make }
 }
 
 async function net1(t, options = {}, timing = {}) {
@@ -164,6 +167,7 @@ test('EM 3732: one silent receiver is not shown with old readings', async (t) =>
 	await until(() => /No Answer/.test(unit.status.channels[1].alerts), 3000)
 	const [one, two] = unit.status.channels
 	assert.equal(two.txOn, false)
+	assert.ok(two.lowerMhz > 0 && two.upperMhz > two.lowerMhz) // what it can tune to is not a reading
 	assert.equal(two.batteryPercent, null)
 	assert.equal(one.txOn, true)
 	assert.equal(unit.closed, false)
@@ -240,4 +244,55 @@ test('NET 1: a receiver swapped while a change waits does not get the old one’
 	fake.receivers.set(1, other)
 	await assert.rejects(change, /changed meanwhile/)
 	assert.equal(other.pilot, 0)
+})
+
+test('EM 9046: access left by a dropout is given back even if a reconnect fails in between', async (t) => {
+	const { fake, unit, make } = await em9046(t)
+	await unit.open()
+	await unit.setFrequency(1, 510)
+	const lost = new Promise((r) => unit.once('lost', r))
+	const { client } = unit
+	client.setValueForKeyPath = async () => {} // the release does not get through
+	unit.lose(new Error('gone'))
+	await lost
+	await wait(100)
+	assert.equal(fake.table['mainframe.remoteip'], LOCAL)
+	await assert.rejects(make(1).open()) // nothing listens there
+	const again = make()
+	await again.open()
+	await again.close()
+	assert.equal(fake.table['mainframe.remoteip'], '')
+})
+
+test('NET 1: access taken again by another session while one closes is still given back', async (t) => {
+	const { fake, unit, make } = await net1(t)
+	const other = make()
+	await unit.open()
+	await other.open()
+	await unit.setByte(1, 'squelch', 50)
+	const closing = unit.close()
+	await until(() => !other.net1.remote)
+	const change = other.setByte(1, 'squelch', 60)
+	await closing
+	await change
+	assert.equal(fake.remote, 1)
+	await other.close()
+	assert.equal(fake.remote, 0)
+})
+
+test('a frequency exactly at the edge of the range is taken', async (t) => {
+	const b = await em9046(t)
+	b.fake.table['mainframe.boosterManager.activeRange.maxFrequency'] = 512_050
+	await b.unit.open()
+	await b.unit.setFrequency(1, 512.05)
+	assert.equal(Number(b.fake.table['mainframe.channel_1.presets.frequency']), 512_050)
+
+	const a = await em373x(t)
+	await a.unit.open()
+	await until(() => a.unit.rx[0].st.lowerKhz)
+	const settings = em373xSettings(a.unit)
+	const real = a.unit.channelStatus.bind(a.unit)
+	a.unit.channelStatus = (...x) => ({ ...real(...x), lowerMhz: 470, upperMhz: 512.05 })
+	await settings.find((s) => s.id === 'userChannel5').write(a.unit, 512.05, 1)
+	assert.equal(a.fake.rx[0].userBank[4], 512_050)
 })

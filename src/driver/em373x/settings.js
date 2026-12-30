@@ -192,8 +192,8 @@ export function buildSettings(unit) {
 				const mhz = num(v)
 				if (!Number.isFinite(mhz)) throw bad('the frequency is a number in MHz')
 				const r = u.channelStatus(u.rx[rx(ch)], rx(ch))
-				const lower = (r.lowerMhz ?? lo) * 1000
-				const upper = (r.upperMhz ?? hi) * 1000
+				const lower = Math.round((r.lowerMhz ?? lo) * 1000)
+				const upper = Math.round((r.upperMhz ?? hi) * 1000)
 				const khz = Math.round((mhz * 1000) / 25) * 25
 				if (!(khz >= lower && khz <= upper)) throw bad(outOfRange(mhz, lower, upper))
 				return u.setUserChannel(rx(ch), n, khz)

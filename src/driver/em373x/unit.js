@@ -194,7 +194,7 @@ export class Em373xUnit extends EventEmitter {
 		// one receiver of two gone quiet: its last readings are not shown as current
 		for (const r of silent) {
 			if (r.missed > LOST_AFTER_TICKS) continue
-			r.st = {}
+			r.st = { lowerKhz: r.st.lowerKhz, upperKhz: r.st.upperKhz }
 			this.emit('status', this.status)
 		}
 		for (let r = 0; r < this.model.receivers; r++) this.send(P.statusRequest(r)).catch(() => {})
