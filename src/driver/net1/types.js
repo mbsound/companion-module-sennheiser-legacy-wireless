@@ -6,6 +6,7 @@
 
 import G2 from '../data/net1-g2.js'
 import {
+	rawToPercent,
 	rawToUv,
 	uvToDbm,
 	afPercent as em3532AfPercent,
@@ -212,6 +213,7 @@ function decodeEm3532(block) {
 		afPeak: (full ? block[0xbc] : 0) > 118,
 		rf: rfRaw.map((r) => uvToDbm(rawToUv(r))),
 		rfUv: rfRaw.map(rawToUv),
+		rfBar: rfRaw.map(rawToPercent),
 		afPercent: afPct,
 		af: pctToDb(afPct),
 		lowRf,

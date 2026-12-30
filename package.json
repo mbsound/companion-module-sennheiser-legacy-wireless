@@ -1,6 +1,6 @@
 {
 	"name": "sennheiser-legacy-wireless",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "Companion module for Sennheiser EM 3731/3732, Digital 9000 EM 9046, and NET 1 with the receivers on its ports",
 	"main": "src/main.js",
 	"type": "module",

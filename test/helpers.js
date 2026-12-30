@@ -27,6 +27,7 @@ export function host(label = 'mics') {
 		values: {},
 		updates: 0,
 		checks: 0,
+		checked: [],
 		saved: null,
 		statuses: [],
 	}
@@ -52,7 +53,10 @@ export function host(label = 'mics') {
 			h.updates += 1
 			Object.assign(h.values, v)
 		},
-		checkFeedbacks: () => (h.checks += 1),
+		checkFeedbacks: (...types) => {
+			h.checks += 1
+			h.checked = types.flat()
+		},
 		checkAllFeedbacks: () => (h.checks += 1),
 		getVariableValue: (id) => h.values[id],
 		sharedUdpSocketHandlers: new Map(),

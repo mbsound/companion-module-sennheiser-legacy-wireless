@@ -1,4 +1,5 @@
 import { channelOption, valueOption } from './actions.js'
+import { drawStatus } from './display.js'
 
 const RED = 0xcc0000
 const AMBER = 0xffaa00
@@ -9,7 +10,38 @@ const BLACK = 0x000000
 const WHITE = 0xffffff
 
 /** Feedbacks that follow a meter, checked on every meter update. */
-export const METER_FEEDBACKS = ['rf_below']
+export const METER_FEEDBACKS = ['rf_below', 'channel_status']
+
+const LABELS = {
+	name: ['Name', (c, familyId, fallback) => c.name || fallback],
+	frequency: ['Frequency', (c) => (c.frequencyMhz ? c.frequencyMhz.toFixed(3) : '')],
+	preset: ['Bank and Channel', (c) => c.preset],
+	// shortened to stay clear of the bars
+	receiver: ['Receiver Type', (c) => c.receiver?.replace(/^(EM|SR) /, '').replace('IEM G2', 'IEM')],
+	rf: ['RF Level', (c, familyId) => rfText(c, familyId)],
+	battery: ['Battery', (c) => (c.batteryPercent == null ? '' : `Bat ${c.batteryPercent}%`)],
+	alerts: ['Alerts', (c) => c.alerts?.replace('Low Battery', 'Low Batt').replaceAll(', ', '\\n')],
+}
+const ICONS = [
+	{ id: 'rf', label: 'RF, Both Antennas' },
+	{ id: 'audio', label: 'AF Level' },
+	{ id: 'battery', label: 'Battery' },
+	{ id: 'mute', label: 'Mute' },
+]
+export const STATUS_DEFAULTS = { labels: ['name', 'frequency', 'preset'], icons: ICONS.map((i) => i.id), size: 10 }
+
+/** The stronger antenna, in the unit the receiver reports. */
+function rfText(c, familyId) {
+	const best = (values) => {
+		const known = values?.filter((v) => Number.isFinite(v)) ?? []
+		return known.length ? Math.max(...known) : null
+	}
+	const [v, unit] =
+		familyId === 'em9046' ? [best(c.rf), 'dBm'] : c.rfUv ? [best(c.rfUv), 'µV'] : [best(c.rfPercent), '%']
+	return v == null || (familyId === 'em373x' && v > 300) ? '' : `${Math.round(v)} ${unit}`
+}
+
+const chosen = (v) => (Array.isArray(v) ? v : v ? [v] : [])
 
 export function buildFeedbacks(module, catalog) {
 	const { family, settings } = catalog
@@ -30,9 +62,48 @@ export function buildFeedbacks(module, catalog) {
 		}
 	}
 
+	const labels = Object.entries(LABELS).filter(
+		([id]) => (id !== 'receiver' || family.id === 'net1') && (id !== 'preset' || family.id !== 'em9046'),
+	)
+	feedbacks.channel_status = {
+		type: 'advanced',
+		name: 'Channel Status Display',
+		description:
+			family.id === 'em373x'
+				? "Provide a live visual display of the channel's status: RF level on both antennas with the one in use lit, AF level, battery and mute."
+				: "Provide a live visual display of the channel's status: RF level on both antennas, AF level, battery and mute.",
+		affectedProperties: ['text', 'size', 'alignment', 'imageBuffer'],
+		options: [
+			channel,
+			{
+				id: 'labels',
+				type: 'multidropdown',
+				label: 'Label Data',
+				default: STATUS_DEFAULTS.labels.filter((id) => labels.some(([l]) => l === id)),
+				choices: labels.map(([id, [label]]) => ({ id, label })),
+			},
+			{ id: 'icons', type: 'multidropdown', label: 'Icons', default: STATUS_DEFAULTS.icons, choices: ICONS },
+			{ id: 'size', type: 'number', label: 'Text Size', default: STATUS_DEFAULTS.size, min: 6, max: 20 },
+		],
+		callback: ({ options }) => {
+			const n = Number(options.channel)
+			const c = module.live ? (module.status?.channels?.[n - 1] ?? null) : null
+			const lines = c
+				? chosen(options.labels).map((id) => LABELS[id]?.[1](c, family.id, `${family.word} ${n}`))
+				: [`${family.word} ${n}`, 'Offline']
+			return {
+				alignment: 'left:top',
+				size: Number(options.size) || STATUS_DEFAULTS.size,
+				text: lines.filter(Boolean).join('\\n'),
+				...drawStatus(family.id, c, chosen(options.icons)),
+			}
+		},
+	}
+
 	feedbacks.connected = {
 		type: 'boolean',
 		name: 'Receiver Connected',
+		description: 'If Companion is connected to the receiver, change the color of the button.',
 		defaultStyle: { bgcolor: GREEN, color: WHITE },
 		options: [],
 		callback: () => module.live,
@@ -40,7 +111,8 @@ export function buildFeedbacks(module, catalog) {
 	feedbacks.remote_held = {
 		type: 'boolean',
 		name: 'Remote Access Held by Another Computer',
-		description: 'Changes are refused while another computer holds it',
+		description:
+			'If another computer has control of the receiver, change the color of the button. Readings stay live; changes are refused.',
 		defaultStyle: { bgcolor: AMBER, color: BLACK },
 		options: [],
 		callback: () => {
@@ -57,10 +129,17 @@ export function buildFeedbacks(module, catalog) {
 		(c) => c.mute,
 		[],
 		family.id === 'net1'
-			? 'EM 3532 only: the other receiver types do not report it'
-			: 'The receiver is muted, as when it hears no transmitter',
+			? 'If the selected port is muted, change the color of the button. Only the EM 3532 reports this.'
+			: 'If the selected channel is muted, as when it hears no transmitter, change the color of the button.',
 	)
-	onChannel('transmitter', 'Transmitter Present', { bgcolor: GREEN, color: WHITE }, (c) => c.txOn)
+	onChannel(
+		'transmitter',
+		'Transmitter Present',
+		{ bgcolor: GREEN, color: WHITE },
+		(c) => c.txOn,
+		[],
+		'If the selected channel is receiving a transmitter, change the color of the button.',
+	)
 	if (family.id === 'net1') {
 		onChannel(
 			'low_rf',
@@ -68,7 +147,7 @@ export function buildFeedbacks(module, catalog) {
 			{ bgcolor: AMBER, color: BLACK },
 			(c) => c.lowRf,
 			[],
-			'Both antennas are below the squelch the receiver is set to',
+			'If RF on both antennas is below the squelch setting, change the color of the button.',
 		)
 	} else {
 		const uv = family.id === 'em373x'
@@ -85,7 +164,7 @@ export function buildFeedbacks(module, catalog) {
 					? { id: 'level', type: 'number', label: 'Level (µV)', default: 10, min: 1, max: 300 }
 					: { id: 'level', type: 'number', label: 'Level (dBm)', default: -90, min: -127, max: 0 },
 			],
-			'The stronger antenna is below the level',
+			'If RF on the stronger antenna drops below a certain level, change the color of the button.',
 		)
 	}
 	onChannel(
@@ -94,7 +173,7 @@ export function buildFeedbacks(module, catalog) {
 		{ bgcolor: RED, color: WHITE },
 		(c) => c.batteryLow,
 		[],
-		"The transmitter's own low-battery warning",
+		"If the selected channel's transmitter reports a low battery, change the color of the button.",
 	)
 	onChannel(
 		'battery_below',
@@ -102,29 +181,44 @@ export function buildFeedbacks(module, catalog) {
 		{ bgcolor: AMBER, color: BLACK },
 		(c, o) => c.batteryPercent != null && c.batteryPercent <= Number(o.percent),
 		[{ id: 'percent', type: 'number', label: 'Percent', default: 40, min: 0, max: 100, step: 5 }],
+		'If the battery drops to or below a certain percentage, change the color of the button.',
 	)
-	onChannel('af_peak', 'AF Peak', { bgcolor: RED, color: WHITE }, (c) => c.afPeakHeld ?? c.afPeak)
+	onChannel(
+		'af_peak',
+		'AF Peak',
+		{ bgcolor: RED, color: WHITE },
+		(c) => c.afPeakHeld ?? c.afPeak,
+		[],
+		'If the audio level is peaking, change the color of the button.',
+	)
 	onChannel(
 		'alert',
 		'Any Alert',
 		{ bgcolor: RED, color: WHITE },
 		(c) => c.alerts,
 		[],
-		'Muted, low battery, AF peak or anything else the receiver warns of',
+		'If the selected channel has any warning, such as muted, low battery or AF peak, change the color of the button.',
 	)
 	if (family.id === 'em373x') {
-		onChannel('antenna', 'Antenna in Use', { bgcolor: GREEN, color: WHITE }, (c, o) => c.antenna === o.antenna, [
-			{
-				id: 'antenna',
-				type: 'dropdown',
-				label: 'Antenna',
-				default: 'A',
-				choices: [
-					{ id: 'A', label: 'A' },
-					{ id: 'B', label: 'B' },
-				],
-			},
-		])
+		onChannel(
+			'antenna',
+			'Antenna in Use',
+			{ bgcolor: GREEN, color: WHITE },
+			(c, o) => c.antenna === o.antenna,
+			[
+				{
+					id: 'antenna',
+					type: 'dropdown',
+					label: 'Antenna',
+					default: 'A',
+					choices: [
+						{ id: 'A', label: 'A' },
+						{ id: 'B', label: 'B' },
+					],
+				},
+			],
+			'If the receiver is using the chosen antenna, change the color of the button.',
+		)
 	}
 
 	for (const s of settings) {
@@ -134,6 +228,7 @@ export function buildFeedbacks(module, catalog) {
 		feedbacks[`is_${s.actionId}`] = {
 			type: 'boolean',
 			name: `${s.name} Is`,
+			description: `If ${perChannel ? "the selected channel's" : "the receiver's"} ${s.label} setting matches the chosen value, change the color of the button.`,
 			defaultStyle: { bgcolor: s.id === 'lock' ? GREY : BLUE, color: WHITE },
 			options: [...(perChannel ? [channel] : []), valueOption(s)],
 			callback: ({ options }) => {

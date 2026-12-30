@@ -43,6 +43,8 @@ export const CMD = Object.freeze({
 
 /** A raw RF or squelch byte in µV. */
 export const rawToUv = (raw) => RF.microvolt[Math.max(0, Math.min(255, raw | 0))]
+/** The same byte on the receiver's RF meter, 0–100 %. */
+export const rawToPercent = (raw) => RF.percent[Math.max(0, Math.min(255, raw | 0))]
 export const uvToDbm = (uv) => (uv > 0 ? Math.round((20 * Math.log10(uv) - 107) * 10) / 10 : -120)
 /** The AF reading as the receiver panel shows it, 0–100 %. */
 export const afPercent = (raw) => RF.af[Math.max(0, Math.min(255, raw | 0))]

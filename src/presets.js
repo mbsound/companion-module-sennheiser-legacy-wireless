@@ -1,3 +1,5 @@
+import { STATUS_DEFAULTS } from './feedbacks.js'
+
 const WHITE = 0xffffff
 const BLACK = 0x000000
 const RED = 0xcc0000
@@ -46,6 +48,21 @@ export function buildPresets(label, catalog, variables) {
 		const p = `${ch.id}_`
 		const refs = []
 		const title = has.has(`${p}name`) ? v(`${p}name`) : ch.label
+		refs.push(
+			button(`${p}display`, `${ch.label}: Channel Status Display`, '', {
+				feedbacks: [
+					{
+						feedbackId: 'channel_status',
+						options: {
+							...on,
+							labels: STATUS_DEFAULTS.labels.filter((id) => id !== 'preset' || family.id !== 'em9046'),
+							icons: STATUS_DEFAULTS.icons,
+							size: STATUS_DEFAULTS.size,
+						},
+					},
+				],
+			}),
+		)
 		refs.push(
 			button(`${p}status`, `${ch.label}: Name, Frequency and Alerts`, `${title}\\n${v(`${p}frequency`)}`, {
 				feedbacks: [

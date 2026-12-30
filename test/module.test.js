@@ -6,7 +6,9 @@ import { configFields, hostOf } from '../src/config.js'
 import { typesLabel } from '../src/catalog.js'
 
 const validOption = (field, value) => {
-	if (field.type === 'dropdown') return field.choices.some((c) => c.id === value)
+	const offered = (v) => field.choices.some((c) => c.id === v)
+	if (field.type === 'dropdown') return offered(value)
+	if (field.type === 'multidropdown') return Array.isArray(value) && value.every(offered)
 	if (field.type === 'number') return typeof value === 'number' && value >= field.min && value <= field.max
 	return typeof value === 'string'
 }
@@ -53,11 +55,12 @@ for (const model of Object.keys(MODELS)) {
 					assert.ok(h.definitions[v], `${id} shows ${v}, which is not a variable`)
 			}
 			// each feedback answers for the first channel without failing
-			for (const d of Object.values(h.feedbacks))
-				assert.equal(
-					typeof d.callback({ options: Object.fromEntries(d.options.map((o) => [o.id, o.default])) }),
-					'boolean',
-				)
+			for (const [id, d] of Object.entries(h.feedbacks)) {
+				assert.match(d.description ?? '', /\.$/, `${id} has no description`)
+				const got = d.callback({ options: Object.fromEntries(d.options.map((o) => [o.id, o.default])) })
+				if (d.type === 'boolean') assert.equal(typeof got, 'boolean', id)
+				else assert.ok(got.text && got.imageBuffer, id)
+			}
 		} finally {
 			await h.module.destroy()
 		}

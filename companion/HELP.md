@@ -28,9 +28,19 @@ A frequency that is in one of the receiver's banks selects that bank and channel
 
 Transmitter settings (EM 9046 "sync" settings, NET 1 "Transmitter" and "EK" settings) are held by the receiver or the NET 1 and reach the transmitter at its next sync.
 
+### Channel Status Display
+
+The **Channel Status Display** feedback draws a channel's live status on a button, and is the first preset of every channel:
+
+- **RF** on antennas A and B, on the scale of the receiver's own meter. On the EM 3731/3732 the antenna in use is lit green.
+- **AF** level. Its top segment lights red at a peak.
+- **Battery**, red when the transmitter warns that it is low, and a **MUTE** sign.
+
+Choose the text and icons to show, and the text size. An SR 300 IEM G2 is a transmitter, so it shows only its AF level. The background is left clear: add other feedbacks, such as **Low Battery**, to color the button as well.
+
 ### Remote access
 
-A receiver takes changes from one computer at a time. The module takes remote access before its first change and gives it back when the connection is disabled. While another computer holds it, changes are refused; the **Remote Access Held by Another Computer** feedback shows that.
+A receiver takes changes from one computer at a time. The module takes remote access before its first change and gives it back when the connection is disabled. Readings do not need it: they stay live while another computer holds it. Changes are then refused, and the **Remote Access Held by Another Computer** feedback is on.
 
 ### Several receivers, and other programs
 

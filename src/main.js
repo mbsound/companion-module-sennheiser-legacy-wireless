@@ -292,6 +292,6 @@ export default class SennheiserLegacyInstance extends InstanceBase {
 		if (!meters && !others) return
 		this.setVariableValues(changed)
 		if (others) this.checkAllFeedbacks()
-		else if (this.model.family.id !== 'net1') this.checkFeedbacks(...METER_FEEDBACKS)
+		else this.checkFeedbacks(...METER_FEEDBACKS)
 	}
 }
